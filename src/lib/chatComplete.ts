@@ -1,7 +1,17 @@
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
 
+/** OpenRouter / OpenAI-style multimodal user content (image-to-image, etc.). */
+export type ChatMultimodalPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
+export type ChatCompleteMessagePayload = {
+  role: "user" | "assistant" | "system";
+  content: string | ChatMultimodalPart[];
+};
+
 export type ChatCompletePayload = {
-  messages: { role: "user" | "assistant" | "system"; content: string }[];
+  messages: ChatCompleteMessagePayload[];
   model: string;
   mode: "chat" | "image_studio";
   modalities: ("image" | "text")[];

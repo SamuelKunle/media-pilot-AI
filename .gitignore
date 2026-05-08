@@ -8,6 +8,9 @@ pnpm-debug.log*
 lerna-debug.log*
 
 node_modules
+__pycache__/
+*.py[cod]
+tsconfig.tsbuildinfo
 .next
 dist
 dist-ssr

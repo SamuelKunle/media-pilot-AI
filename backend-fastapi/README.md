@@ -4,7 +4,7 @@ This backend provides the API used by the MediaPilot AI frontend.
 
 It proxies OpenRouter requests and exposes:
 - streaming chat responses (`/chat/stream`)
-- non-stream completions (`/chat/complete`) including image-capable completions with `modalities`
+- non-stream completions (`/chat/complete`) including image-capable completions with `modalities` and optional multimodal `user` messages (reference `data:image/...` or public `http(s)` image URLs for image-to-image)
 - speech generation (`/audio/speech`)
 - async native video jobs (`/videos`, `/videos/{id}`, `/videos/{id}/content`)
 - a simple health endpoint (`/health`)
@@ -140,6 +140,7 @@ Notes:
 - `modalities` supports only `image` and `text`
 - duplicates are de-duplicated by the validator
 - when `image` modality is present, backend uses native image-generation system prompt
+- for **image-to-image**, a `user` message may use `content` as an array of parts: `{ "type": "text", "text": "…" }` and `{ "type": "image_url", "image_url": { "url": "…" } }` (`https://`, `http://`, or inline `data:image/png|jpeg|webp|gif;base64,...`). Assistant/system messages remain plain strings.
 
 ### `POST /audio/speech`
 
@@ -190,7 +191,7 @@ Downloads the generated video bytes (proxied with `Authorization`; browser-safe 
 ## Validation and safety behavior
 
 - Model ids are validated with a strict regex and max length.
-- Message count and content sizes are constrained by Pydantic models.
+- Message count and content sizes are constrained by Pydantic models; multimodal payloads are size-capped before forwarding upstream.
 - Invalid `modalities` entries are rejected before upstream call.
 - CORS and trusted-host middleware are enabled from environment configuration.
 

@@ -1,11 +1,11 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, type ChangeEvent } from "react";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
-import { Image as ImageIcon, Images, Sparkles, Trash2, Zap, Copy, RefreshCw, Download } from "lucide-react";
+import { Image as ImageIcon, Images, Sparkles, Trash2, Zap, Copy, RefreshCw, Download, Upload } from "lucide-react";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { downloadImageFromUrl } from "@/lib/downloadImage";
 import { StudioPageHeader } from "@/components/studio/StudioPageHeader";
@@ -13,7 +13,7 @@ import { StudioTabs } from "@/components/studio/StudioTabs";
 import { EmptyStateCard } from "@/components/studio/EmptyStateCard";
 import { OpenRouterModelPicker } from "@/components/studio/OpenRouterModelPicker";
 import { useAppStore } from "@/stores/appStore";
-import { chatComplete } from "@/lib/chatComplete";
+import { chatComplete, type ChatMultimodalPart } from "@/lib/chatComplete";
 import {
   CUSTOM_MODEL_VALUE,
   OPENROUTER_DEFAULT_IMAGE_STUDIO_MODEL,
@@ -21,6 +21,9 @@ import {
   OPENROUTER_NATIVE_IMAGE_MODEL_PRESETS,
   getModalitiesForNativeImageModel,
 } from "@/lib/openRouterModels";
+
+/** Client-side cap; the backend also limits embedded reference size. */
+const MAX_REFERENCE_IMAGE_BYTES = 4 * 1024 * 1024;
 
 const IMAGE_STUDIO_OPENROUTER_GROUPS = [
   { heading: "Image generation models (OpenRouter)", items: OPENROUTER_NATIVE_IMAGE_MODEL_PRESETS },
@@ -34,6 +37,8 @@ const imageTools = [
 export default function ImageStudioScreen() {
   const [selectedTool, setSelectedTool] = useState("text-to-image");
   const [prompt, setPrompt] = useState("");
+  const [referenceDataUrl, setReferenceDataUrl] = useState<string | null>(null);
+  const referenceInputRef = useRef<HTMLInputElement>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [textResult, setTextResult] = useState<string | null>(null);
   const [imageUrls, setImageUrls] = useState<string[]>([]);
@@ -58,8 +63,36 @@ export default function ImageStudioScreen() {
     }
   }, []);
 
+  const handleReferenceFile = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      toast.error("Please choose an image file.");
+      return;
+    }
+    if (file.size > MAX_REFERENCE_IMAGE_BYTES) {
+      toast.error("Reference image must be 4 MB or smaller.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === "string" ? reader.result : "";
+      if (!/^data:image\/(png|jpe?g|webp|gif);base64,/i.test(dataUrl)) {
+        toast.error("Use PNG, JPEG, WebP, or GIF.");
+        return;
+      }
+      setReferenceDataUrl(dataUrl);
+    };
+    reader.onerror = () => toast.error("Could not read that image.");
+    reader.readAsDataURL(file);
+  };
+
   const handleGenerate = async () => {
     if (!prompt.trim()) return toast.error("Please enter a prompt");
+    if (selectedTool === "image-to-image" && !referenceDataUrl) {
+      return toast.error("Choose a reference image for image-to-image.");
+    }
     const model = useAppStore.getState().getOpenRouterImageStudioModelId();
 
     setIsLoading(true);
@@ -67,12 +100,20 @@ export default function ImageStudioScreen() {
     setImageUrls([]);
 
     try {
-      const userLine =
-        selectedTool === "text-to-image"
-          ? `Create an image: ${prompt.trim()}`
-          : `Image transformation goals (describe the result): ${prompt.trim()}`;
+      let userContent: string | ChatMultimodalPart[];
+      if (selectedTool === "text-to-image") {
+        userContent = `Create an image: ${prompt.trim()}`;
+      } else {
+        userContent = [
+          {
+            type: "text",
+            text: `Image transformation goals (describe the result): ${prompt.trim()}`,
+          },
+          { type: "image_url", image_url: { url: referenceDataUrl! } },
+        ];
+      }
       const res = await chatComplete({
-        messages: [{ role: "user", content: userLine }],
+        messages: [{ role: "user", content: userContent }],
         model,
         mode: "image_studio",
         modalities: [...getModalitiesForNativeImageModel(model)],
@@ -156,7 +197,14 @@ export default function ImageStudioScreen() {
           subtitle="Only OpenRouter image-output models — every run requests generated pixels."
         />
         <div className="mx-auto max-w-7xl px-4 py-4 md:px-6 md:py-6">
-          <StudioTabs items={imageTools} value={selectedTool} onChange={setSelectedTool} />
+          <StudioTabs
+            items={imageTools}
+            value={selectedTool}
+            onChange={(id) => {
+              setSelectedTool(id);
+              if (id === "text-to-image") setReferenceDataUrl(null);
+            }}
+          />
         </div>
 
         <div className="mx-auto grid w-full max-w-7xl grid-cols-1 gap-5 px-4 pb-6 md:gap-6 md:px-6 lg:grid-cols-2">
@@ -172,11 +220,70 @@ export default function ImageStudioScreen() {
               onCustomValueChange={setImageStudioModelCustom}
               disabled={isLoading}
             />
+            {selectedTool === "image-to-image" ? (
+              <div className="space-y-2">
+                <div>
+                  <p className="mb-1 text-sm font-medium">Reference image</p>
+                  <p className="mb-2 text-xs text-muted-foreground">
+                    PNG, JPEG, WebP, or GIF — up to 4 MB (smaller is faster).
+                  </p>
+                  <input
+                    ref={referenceInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/jpg,image/webp,image/gif"
+                    className="sr-only"
+                    onChange={handleReferenceFile}
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="rounded-xl"
+                      disabled={isLoading}
+                      onClick={() => referenceInputRef.current?.click()}
+                    >
+                      <Upload className="mr-1 h-4 w-4" />
+                      Choose image
+                    </Button>
+                    {referenceDataUrl ? (
+                      <>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="rounded-xl text-destructive"
+                          disabled={isLoading}
+                          onClick={() => setReferenceDataUrl(null)}
+                        >
+                          Remove
+                        </Button>
+                        <img
+                          src={referenceDataUrl}
+                          alt=""
+                          className="h-16 max-w-[120px] rounded-lg border border-border/70 bg-muted/20 object-contain"
+                        />
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+            ) : null}
             <div>
-              <p className="mb-1 text-sm font-medium">Image prompt</p>
-              <p className="mb-2 text-xs text-muted-foreground">Describe what you want with tone, style, subject, and context.</p>
+              <p className="mb-1 text-sm font-medium">
+                {selectedTool === "image-to-image" ? "Transformation prompt" : "Image prompt"}
+              </p>
+              <p className="mb-2 text-xs text-muted-foreground">
+                {selectedTool === "image-to-image"
+                  ? "Describe the result — style, edits, composition, or what to keep vs change."
+                  : "Describe what you want with tone, style, subject, and context."}
+              </p>
               <Textarea
-                placeholder="Cinematic portrait of a futuristic architect..."
+                placeholder={
+                  selectedTool === "image-to-image"
+                    ? "Turn this into watercolor, widen the crop, warmer light…"
+                    : "Cinematic portrait of a futuristic architect..."
+                }
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 className="min-h-[120px] resize-none rounded-2xl border-border/70 bg-background/70"
@@ -184,6 +291,8 @@ export default function ImageStudioScreen() {
             </div>
             <div className="rounded-2xl border border-border/60 bg-muted/30 p-3 text-xs text-muted-foreground">
               The list only includes models whose <strong className="text-foreground">output modality is image</strong> on OpenRouter.{" "}
+              <strong className="text-foreground">Image-to-image</strong> sends your reference pixels upstream — choose a model that accepts{" "}
+              <strong className="text-foreground">image input</strong>, or the request may fail.{" "}
               <strong className="text-foreground">Custom</strong> must be another image-capable id from the{" "}
               <a
                 className="font-medium text-primary underline-offset-2 hover:underline"
@@ -201,6 +310,7 @@ export default function ImageStudioScreen() {
                 className="h-10 rounded-xl text-destructive hover:text-destructive sm:w-auto"
                 onClick={() => {
                   setPrompt("");
+                  setReferenceDataUrl(null);
                   setTextResult(null);
                   setImageUrls([]);
                 }}
@@ -289,7 +399,11 @@ export default function ImageStudioScreen() {
                 <EmptyStateCard
                   icon={Zap}
                   title="Generated images appear here"
-                  description="Pick an image model, describe your scene, and generate."
+                  description={
+                    selectedTool === "image-to-image"
+                      ? "Add a reference image, describe the transformation, and generate."
+                      : "Pick an image model, describe your scene, and generate."
+                  }
                 />
               )}
             </ScrollArea>

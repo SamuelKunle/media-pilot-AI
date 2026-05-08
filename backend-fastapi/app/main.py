@@ -1,3 +1,4 @@
+import json
 import os
 import re
 from typing import Any, Literal
@@ -8,7 +9,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 load_dotenv()
 
@@ -38,6 +39,72 @@ DEFAULT_MODEL = os.getenv("UPSTREAM_MODEL", "openai/gpt-4o-mini")
 MODEL_ID_RE = re.compile(r"^[a-zA-Z0-9/._\-:]+$")
 JOB_ID_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
 
+DATA_IMAGE_PREFIX_RE = re.compile(
+    r"^data:image/(?:png|jpe?g|webp|gif);base64,",
+    re.IGNORECASE,
+)
+MULTIMODAL_MAX_JSON_BYTES = 16 * 1024 * 1024
+REFERENCE_DATA_URI_MAX_LEN = 14 * 1024 * 1024
+PUBLIC_IMAGE_URL_MAX_LEN = 16384
+
+
+def _validate_reference_image_url(url: str) -> None:
+    if url.startswith("data:"):
+        if len(url) > REFERENCE_DATA_URI_MAX_LEN:
+            raise ValueError("Embedded reference image is too large; use a smaller file or a public URL.")
+        semi = url.find(";")
+        head = url[: min(semi + 24, len(url))] if semi > 0 else url[:80]
+        if ";base64," not in head.lower():
+            raise ValueError("Data URI must include base64-encoded image data.")
+        if not DATA_IMAGE_PREFIX_RE.match(url):
+            raise ValueError("Data URI must use image/png, image/jpeg, image/webp, or image/gif.")
+        comma = url.find(",", 11)
+        if comma < 0 or comma >= len(url) - 16:
+            raise ValueError("Malformed image data URI.")
+        return
+    if url.startswith(("https://", "http://")):
+        if len(url) > PUBLIC_IMAGE_URL_MAX_LEN:
+            raise ValueError("Public image URL is too long.")
+        return
+    raise ValueError("Image URL must start with https://, http://, or data:image/…;base64,")
+
+
+def _normalize_multimodal_parts(parts: list[Any]) -> list[dict[str, Any]]:
+    if len(parts) < 1 or len(parts) > 24:
+        raise ValueError("Multimodal messages need 1–24 content parts.")
+
+    blob = json.dumps(parts, default=str).encode("utf-8")
+    if len(blob) > MULTIMODAL_MAX_JSON_BYTES:
+        raise ValueError("Multimodal request too large; shrink the reference image.")
+
+    out: list[dict[str, Any]] = []
+    for part in parts:
+        if not isinstance(part, dict):
+            raise ValueError("Each multimodal part must be a JSON object.")
+        pt = part.get("type")
+        if pt == "text":
+            text_val = part.get("text")
+            if not isinstance(text_val, str):
+                raise ValueError("Text part needs a string `text` field.")
+            s = text_val.strip()
+            if not (1 <= len(s) <= 8000):
+                raise ValueError("Text instruction length must be 1–8000 characters.")
+            out.append({"type": "text", "text": s})
+        elif pt == "image_url":
+            iu = part.get("image_url")
+            if not isinstance(iu, dict):
+                raise ValueError("Image part needs an `image_url` object.")
+            url = iu.get("url")
+            if not isinstance(url, str):
+                raise ValueError("Image part needs `image_url.url`.")
+            url_s = url.strip()
+            _validate_reference_image_url(url_s)
+            out.append({"type": "image_url", "image_url": {"url": url_s}})
+        else:
+            raise ValueError(f"Unsupported multimodal part type: {pt!r}.")
+    return out
+
+
 SYSTEM_PROMPT = (
     "You are MediaPilot AI, a helpful, knowledgeable AI assistant. "
     "You're part of MediaPilot AI, which provides tools for writing, "
@@ -55,13 +122,13 @@ IMAGE_STUDIO_SYSTEM_PROMPT = os.getenv(
 )
 
 
-class Message(BaseModel):
+class StreamChatMessage(BaseModel):
     role: Literal["user", "assistant", "system"]
     content: str = Field(min_length=1, max_length=4000)
 
 
 class ChatRequest(BaseModel):
-    messages: list[Message] = Field(min_length=1, max_length=30)
+    messages: list[StreamChatMessage] = Field(min_length=1, max_length=30)
     model: str | None = Field(default=None, max_length=128)
     mode: Literal["chat", "image_studio"] = "chat"
 
@@ -78,10 +145,42 @@ class ChatRequest(BaseModel):
         return s
 
 
+class CompletionChatMessage(BaseModel):
+    """Plain string `content` or multimodal parts for image-to-image (user messages only)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["user", "assistant", "system"]
+    content: Any
+
+    @model_validator(mode="after")
+    def _validate_completion_content(self) -> "CompletionChatMessage":
+        r = self.role
+        c = self.content
+        if r != "user":
+            if not isinstance(c, str):
+                raise ValueError("Assistant and system messages must use plain string content.")
+            s = c.strip()
+            if not (1 <= len(s) <= 32000):
+                raise ValueError("Invalid message length.")
+            self.content = s
+            return self
+        if isinstance(c, str):
+            s = c.strip()
+            if not (1 <= len(s) <= 32000):
+                raise ValueError("Prompt length must be 1–32000 characters.")
+            self.content = s
+            return self
+        if isinstance(c, list):
+            self.content = _normalize_multimodal_parts(c)
+            return self
+        raise ValueError("User content must be a string or a JSON array of multimodal parts.")
+
+
 class ChatCompleteRequest(BaseModel):
     """JSON completion (non-stream) — supports OpenRouter `modalities` e.g. native image generation."""
 
-    messages: list[Message] = Field(min_length=1, max_length=30)
+    messages: list[CompletionChatMessage] = Field(min_length=1, max_length=30)
     model: str | None = Field(default=None, max_length=128)
     mode: Literal["chat", "image_studio"] = "chat"
     modalities: list[str] = Field(default_factory=list)
@@ -306,7 +405,7 @@ async def chat_complete(payload: ChatCompleteRequest):
         "stream": False,
         "messages": [
             {"role": "system", "content": system},
-            *[m.model_dump() for m in payload.messages],
+            *[m.model_dump(mode="json") for m in payload.messages],
         ],
     }
     if payload.modalities:

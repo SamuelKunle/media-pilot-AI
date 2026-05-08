@@ -11,7 +11,7 @@ Studio features talk to OpenRouter **through the FastAPI backend** (API keys sta
 ## What this app does
 
 - `Chat`: streaming text/multimodal responses (`POST /chat/stream` → OpenRouter chat completions)
-- `Image Studio`: native image generation — curated image-output models + optional **Custom** id; `POST /chat/complete` with `modalities`
+- `Image Studio`: native image generation — curated image-output models + optional **Custom** id; `POST /chat/complete` with `modalities`; **Image to Image** uploads a reference and sends multimodal `user` content (text + `image_url`) upstream
 - `Video Studio`: native **text-to-video** — async jobs via OpenRouter’s **Videos** API (`POST /videos` → poll → `GET …/content`); duration choices follow each model’s **supported durations** from OpenRouter; requests ask for **model audio** where supported (playback in `<video>`)
 - `Audio Studio`: **text-to-speech only** — `POST /audio/speech` proxies OpenRouter’s speech endpoint; playable `<audio>` in the UI (OpenAI-style preset voices such as Alloy, Echo, …)
 - Per-studio model memory in `zustand` (chat, image, video presets + custom ids where offered)
@@ -118,6 +118,7 @@ Open: `http://localhost:3000`
 **Image Studio**
 
 - Only curated **image-output** presets + **Custom**; `POST /chat/complete` with `modalities`.
+- **Image to Image** sends the reference inline; upstream must accept **image input** (some text-only image routers may reject multimodal requests).
 - Invalid saved selections are reset to the default image model.
 
 **Video Studio**
