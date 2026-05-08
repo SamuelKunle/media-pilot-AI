@@ -1,0 +1,282 @@
+import os
+import re
+from typing import Literal
+
+import httpx
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field, field_validator
+
+load_dotenv()
+
+app = FastAPI(title="MediaPilot AI API")
+
+frontend_origins = os.getenv("FRONTEND_ORIGINS", "http://localhost:3000")
+allowed_origins = [origin.strip() for origin in frontend_origins.split(",") if origin.strip()]
+allowed_hosts_env = os.getenv("ALLOWED_HOSTS", "localhost,127.0.0.1")
+allowed_hosts = [host.strip() for host in allowed_hosts_env.split(",") if host.strip()]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=allowed_origins,
+    allow_credentials=True,
+    allow_methods=["POST", "GET", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
+)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
+
+# OpenRouter: https://openrouter.ai/docs — OpenAI-compatible POST /v1/chat/completions
+UPSTREAM_API_URL = os.getenv(
+    "UPSTREAM_API_URL",
+    "https://openrouter.ai/api/v1/chat/completions",
+)
+DEFAULT_MODEL = os.getenv("UPSTREAM_MODEL", "openai/gpt-4o-mini")
+
+MODEL_ID_RE = re.compile(r"^[a-zA-Z0-9/._\-:]+$")
+
+SYSTEM_PROMPT = (
+    "You are MediaPilot AI, a helpful, knowledgeable AI assistant. "
+    "You're part of MediaPilot AI, which provides tools for writing, "
+    "coding, image direction, video planning, audio, and more. Be concise, friendly, and helpful. "
+    "Use markdown formatting for structured responses."
+)
+
+IMAGE_STUDIO_SYSTEM_PROMPT = os.getenv(
+    "IMAGE_STUDIO_SYSTEM_PROMPT",
+    (
+        "You are MediaPilot Image Studio, a senior art director and visual concept lead. "
+        "You help users refine prompts, art direction, composition, lighting, palettes, and technical specs "
+        "for still images and transformations. Be vivid and practical. Use clear sections and markdown."
+    ),
+)
+
+
+class Message(BaseModel):
+    role: Literal["user", "assistant", "system"]
+    content: str = Field(min_length=1, max_length=4000)
+
+
+class ChatRequest(BaseModel):
+    messages: list[Message] = Field(min_length=1, max_length=30)
+    model: str | None = Field(default=None, max_length=128)
+    mode: Literal["chat", "image_studio"] = "chat"
+
+    @field_validator("model")
+    @classmethod
+    def validate_model_id(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        s = v.strip()
+        if not s:
+            return None
+        if len(s) > 128 or not MODEL_ID_RE.match(s):
+            raise ValueError("Invalid model identifier")
+        return s
+
+
+class ChatCompleteRequest(BaseModel):
+    """JSON completion (non-stream) — supports OpenRouter `modalities` e.g. native image generation."""
+
+    messages: list[Message] = Field(min_length=1, max_length=30)
+    model: str | None = Field(default=None, max_length=128)
+    mode: Literal["chat", "image_studio"] = "chat"
+    modalities: list[str] = Field(default_factory=list)
+
+    @field_validator("model")
+    @classmethod
+    def validate_model_id_complete(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        s = v.strip()
+        if not s:
+            return None
+        if len(s) > 128 or not MODEL_ID_RE.match(s):
+            raise ValueError("Invalid model identifier")
+        return s
+
+    @field_validator("modalities")
+    @classmethod
+    def validate_modalities(cls, v: list[str]) -> list[str]:
+        allowed = frozenset({"image", "text"})
+        out: list[str] = []
+        for x in v:
+            if x not in allowed:
+                raise ValueError("modalities entries must be 'image' and/or 'text'")
+            if x not in out:
+                out.append(x)
+        return out
+
+
+NATIVE_IMAGE_SYSTEM_PROMPT = (
+    "You are MediaPilot Image Studio. Generate visuals that match the user's request. "
+    "Offer a very short caption only when helpful."
+)
+
+
+def _system_for_completion(mode: str, modalities: list[str]) -> str:
+    if "image" in modalities:
+        return NATIVE_IMAGE_SYSTEM_PROMPT
+    if mode == "image_studio":
+        return IMAGE_STUDIO_SYSTEM_PROMPT
+    return SYSTEM_PROMPT
+
+
+@app.get("/health")
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+def _openrouter_api_key() -> str | None:
+    """Prefer OPENROUTER_API_KEY; UPSTREAM_API_KEY remains as a backwards-compatible alias."""
+    return os.getenv("OPENROUTER_API_KEY") or os.getenv("UPSTREAM_API_KEY")
+
+
+def _upstream_headers(api_key: str) -> dict[str, str]:
+    headers: dict[str, str] = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    if "openrouter.ai" in UPSTREAM_API_URL.lower():
+        referer = os.getenv("OPENROUTER_HTTP_REFERER", "").strip()
+        if referer:
+            headers["HTTP-Referer"] = referer
+        headers["X-Title"] = os.getenv("OPENROUTER_APP_NAME", "MediaPilot AI").strip() or "MediaPilot AI"
+    return headers
+
+
+@app.post("/chat/stream")
+async def chat_stream(payload: ChatRequest):
+    api_key = _openrouter_api_key()
+    if not api_key:
+        raise HTTPException(
+            status_code=500,
+            detail="OPENROUTER_API_KEY is not configured (paste your OpenRouter key in backend-fastapi/.env)",
+        )
+
+    model = payload.model or DEFAULT_MODEL
+    system = IMAGE_STUDIO_SYSTEM_PROMPT if payload.mode == "image_studio" else SYSTEM_PROMPT
+
+    request_body = {
+        "model": model,
+        "stream": True,
+        "messages": [
+            {"role": "system", "content": system},
+            *[m.model_dump() for m in payload.messages],
+        ],
+    }
+
+    headers = _upstream_headers(api_key)
+    timeout = httpx.Timeout(connect=20.0, read=180.0, write=20.0, pool=20.0)
+
+    async def relay():
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            async with client.stream(
+                "POST",
+                UPSTREAM_API_URL,
+                headers=headers,
+                json=request_body,
+            ) as response:
+                if response.status_code >= 400:
+                    error_body = await response.aread()
+                    detail = error_body.decode("utf-8", errors="ignore")
+                    if response.status_code == 429:
+                        raise HTTPException(
+                            status_code=429,
+                            detail="Rate limit exceeded. Please try again.",
+                        )
+                    if response.status_code == 402:
+                        raise HTTPException(
+                            status_code=402,
+                            detail="Usage limit reached. Please try again later.",
+                        )
+                    raise HTTPException(
+                        status_code=502,
+                        detail=f"Upstream error ({response.status_code}): {detail[:400]}",
+                    )
+                async for chunk in response.aiter_bytes():
+                    if chunk:
+                        yield chunk
+
+    try:
+        return StreamingResponse(relay(), media_type="text/event-stream")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return JSONResponse(status_code=500, content={"detail": str(exc)})
+
+
+@app.post("/chat/complete")
+async def chat_complete(payload: ChatCompleteRequest):
+    api_key = _openrouter_api_key()
+    if not api_key:
+        raise HTTPException(
+            status_code=500,
+            detail="OPENROUTER_API_KEY is not configured (paste your OpenRouter key in backend-fastapi/.env)",
+        )
+
+    model = payload.model or DEFAULT_MODEL
+    system = _system_for_completion(payload.mode, payload.modalities)
+
+    request_body: dict = {
+        "model": model,
+        "stream": False,
+        "messages": [
+            {"role": "system", "content": system},
+            *[m.model_dump() for m in payload.messages],
+        ],
+    }
+    if payload.modalities:
+        request_body["modalities"] = payload.modalities
+
+    headers = _upstream_headers(api_key)
+    timeout = httpx.Timeout(connect=30.0, read=300.0, write=30.0, pool=30.0)
+
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(
+                UPSTREAM_API_URL,
+                headers=headers,
+                json=request_body,
+            )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Upstream connection failed: {exc}") from exc
+
+    if response.status_code >= 400:
+        detail = response.text
+        if response.status_code == 429:
+            raise HTTPException(status_code=429, detail="Rate limit exceeded. Please try again.")
+        if response.status_code == 402:
+            raise HTTPException(status_code=402, detail="Usage limit reached. Please try again later.")
+        raise HTTPException(status_code=502, detail=f"Upstream error ({response.status_code}): {detail[:800]}")
+
+    try:
+        parsed = response.json()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Invalid JSON from upstream: {exc}") from exc
+
+    try:
+        choice = parsed["choices"][0]
+        message = choice.get("message") or {}
+        content = message.get("content") or ""
+        if not isinstance(content, str):
+            content = str(content) if content else ""
+
+        images_out: list[dict[str, str]] = []
+        for im in message.get("images") or []:
+            if not isinstance(im, dict):
+                continue
+            url_obj = im.get("image_url") or im.get("imageUrl")
+            url: str | None = None
+            if isinstance(url_obj, dict):
+                url = url_obj.get("url")
+            elif isinstance(url_obj, str):
+                url = url_obj
+            if url and isinstance(url, str):
+                images_out.append({"url": url})
+    except (KeyError, IndexError, TypeError) as exc:
+        raise HTTPException(status_code=502, detail=f"Unexpected upstream shape: {exc}") from exc
+
+    return {"content": content, "images": images_out}
