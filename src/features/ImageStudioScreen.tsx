@@ -5,7 +5,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
-import { Image as ImageIcon, Images, Sparkles, Trash2, Zap, Copy, RefreshCw } from "lucide-react";
+import { Image as ImageIcon, Images, Sparkles, Trash2, Zap, Copy, RefreshCw, Download } from "lucide-react";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { downloadImageFromUrl } from "@/lib/downloadImage";
 import { StudioPageHeader } from "@/components/studio/StudioPageHeader";
 import { StudioTabs } from "@/components/studio/StudioTabs";
 import { EmptyStateCard } from "@/components/studio/EmptyStateCard";
@@ -35,6 +37,7 @@ export default function ImageStudioScreen() {
   const [isLoading, setIsLoading] = useState(false);
   const [textResult, setTextResult] = useState<string | null>(null);
   const [imageUrls, setImageUrls] = useState<string[]>([]);
+  const [previewSrc, setPreviewSrc] = useState<string | null>(null);
 
   const imageStudioModelSelection = useAppStore((s) => s.imageStudioModelSelection);
   const imageStudioModelCustom = useAppStore((s) => s.imageStudioModelCustom);
@@ -97,10 +100,55 @@ export default function ImageStudioScreen() {
     void navigator.clipboard.writeText(parts.join("\n\n")).then(() => toast.success("Copied to clipboard"));
   };
 
+  const runDownload = async (src: string, index = 0) => {
+    try {
+      await downloadImageFromUrl(src, index);
+      toast.success("Image saved");
+    } catch (e) {
+      console.error(e);
+      toast.error(
+        e instanceof Error
+          ? e.message
+          : "Could not download — if this is a remote URL, your browser may block cross-origin saves.",
+      );
+    }
+  };
+
   const hasOutput = Boolean((textResult && textResult.trim()) || imageUrls.length);
+  const previewIndex = previewSrc ? imageUrls.indexOf(previewSrc) : -1;
 
   return (
     <AppLayout>
+      <Dialog open={previewSrc !== null} onOpenChange={(open) => !open && setPreviewSrc(null)}>
+        <DialogContent className="max-h-[92vh] max-w-[min(96vw,1200px)] gap-3 overflow-hidden p-4 sm:p-5">
+          <DialogHeader className="sr-only">
+            <DialogTitle>Generated image preview</DialogTitle>
+          </DialogHeader>
+          {previewSrc ? (
+            <>
+              <div className="flex max-h-[min(78vh,calc(100vw-2rem))] min-h-0 items-center justify-center overflow-auto bg-muted/20">
+                <img
+                  src={previewSrc}
+                  alt=""
+                  className="h-auto max-h-[min(78vh,calc(100vw-2rem))] w-full max-w-full object-contain"
+                />
+              </div>
+              <DialogFooter className="flex flex-row flex-wrap items-center justify-center gap-2 sm:justify-center">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="rounded-xl"
+                  onClick={() => void runDownload(previewSrc, previewIndex >= 0 ? previewIndex : 0)}
+                >
+                  <Download className="mr-2 h-4 w-4" />
+                  Download
+                </Button>
+              </DialogFooter>
+            </>
+          ) : null}
+        </DialogContent>
+      </Dialog>
+
       <div className="flex-1 overflow-y-auto w-full max-w-full">
         <StudioPageHeader
           icon={ImageIcon}
@@ -173,6 +221,12 @@ export default function ImageStudioScreen() {
           <div className="rounded-3xl border border-border/70 bg-card/80 p-4 md:p-5">
             {hasOutput ? (
               <div className="mb-3 flex justify-end gap-1">
+                {imageUrls.length === 1 ? (
+                  <Button variant="ghost" size="sm" onClick={() => void runDownload(imageUrls[0], 0)}>
+                    <Download className="mr-1 h-4 w-4" />
+                    Download
+                  </Button>
+                ) : null}
                 <Button variant="ghost" size="sm" onClick={copyOutput}>
                   <Copy className="mr-1 h-4 w-4" />
                   Copy
@@ -196,13 +250,34 @@ export default function ImageStudioScreen() {
                   {imageUrls.length > 0 ? (
                     <div className="grid gap-3 sm:grid-cols-2">
                       {imageUrls.map((src, i) => (
-                        /* next/image + data: URLs avoided for dev stability; OpenRouter returns data URLs */
-                        <img
+                        <div
                           key={`${i}-${src.slice(0, 48)}`}
-                          src={src}
-                          alt=""
-                          className="h-auto w-full rounded-2xl border border-border/70 bg-muted/20 object-contain shadow-premium"
-                        />
+                          className="group relative overflow-hidden rounded-2xl border border-border/70 bg-muted/20 shadow-premium"
+                        >
+                          {/* next/image + data: URLs avoided for dev stability; OpenRouter returns data URLs */}
+                          <button
+                            type="button"
+                            className="block w-full cursor-zoom-in outline-none ring-offset-background focus-visible:ring-2 focus-visible:ring-ring"
+                            onClick={() => setPreviewSrc(src)}
+                            aria-label="Open image larger"
+                          >
+                            <img
+                              src={src}
+                              alt=""
+                              className="h-auto max-h-[min(70vh,480px)] w-full object-contain"
+                            />
+                          </button>
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="secondary"
+                            className="absolute bottom-2 right-2 h-9 w-9 rounded-xl bg-background/90 shadow-md backdrop-blur-sm hover:bg-background"
+                            aria-label="Download image"
+                            onClick={() => void runDownload(src, i)}
+                          >
+                            <Download className="h-4 w-4" />
+                          </Button>
+                        </div>
                       ))}
                     </div>
                   ) : null}
