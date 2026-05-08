@@ -199,7 +199,3 @@ Notes:
 - Frontend and backend can be deployed separately.
 - Ensure frontend `NEXT_PUBLIC_API_BASE_URL` points to the deployed backend URL.
 - Ensure backend has valid OpenRouter credentials and host/origin allowlists.
-
-## License
-
-Add your preferred license in this repository (for example `MIT`) if you plan to publish publicly.
