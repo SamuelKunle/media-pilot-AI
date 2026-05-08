@@ -73,3 +73,100 @@ export const OPENROUTER_DEFAULT_CHAT_MODEL = "openai/gpt-4o";
 export const OPENROUTER_DEFAULT_IMAGE_STUDIO_MODEL = "google/gemini-2.5-flash-image";
 
 export const CUSTOM_MODEL_VALUE = "__custom__";
+
+/** Video preset with allowed clip lengths (seconds) from OpenRouter `GET /api/v1/videos/models` → `supported_durations`. */
+export type VideoModelPresetItem = ModelPresetItem & {
+  supportedDurations: number[];
+};
+
+/** Inclusive range helper — e.g. 3–15 → twelve discrete provider-supported seconds. */
+function secondsRangeInclusive(min: number, max: number): number[] {
+  const out: number[] = [];
+  for (let s = min; s <= max; s += 1) out.push(s);
+  return out;
+}
+
+/**
+ * Curated native video models. Durations must stay aligned with:
+ * `curl -s "https://openrouter.ai/api/v1/videos/models"` → `supported_durations`
+ */
+export const OPENROUTER_NATIVE_VIDEO_MODEL_PRESETS: VideoModelPresetItem[] = [
+  { id: "google/veo-3.1-fast", label: "Veo 3.1 Fast", hint: "Google · fast turnaround", supportedDurations: [4, 6, 8] },
+  { id: "google/veo-3.1-lite", label: "Veo 3.1 Lite", hint: "Google · lighter / economical", supportedDurations: [4, 6, 8] },
+  { id: "google/veo-3.1", label: "Veo 3.1", hint: "Google · high quality", supportedDurations: [4, 6, 8] },
+  {
+    id: "kwaivgi/kling-v3.0-pro",
+    label: "Kling Video v3 Pro",
+    hint: "Kuaishou · pro",
+    supportedDurations: secondsRangeInclusive(3, 15),
+  },
+  {
+    id: "kwaivgi/kling-v3.0-std",
+    label: "Kling Video v3 Standard",
+    hint: "Kuaishou · standard",
+    supportedDurations: secondsRangeInclusive(3, 15),
+  },
+  { id: "minimax/hailuo-2.3", label: "MiniMax Hailuo 2.3", hint: "MiniMax", supportedDurations: [6, 10] },
+  {
+    id: "bytedance/seedance-2.0-fast",
+    label: "ByteDance Seedance 2.0 Fast",
+    hint: "Fast motion",
+    supportedDurations: secondsRangeInclusive(4, 15),
+  },
+  {
+    id: "alibaba/wan-2.7",
+    label: "Alibaba Wan 2.7",
+    hint: "Text / image-to-video capable",
+    supportedDurations: secondsRangeInclusive(2, 10),
+  },
+];
+
+export const OPENROUTER_NATIVE_VIDEO_MODEL_IDS = new Set<string>(
+  OPENROUTER_NATIVE_VIDEO_MODEL_PRESETS.map((p) => p.id),
+);
+
+/** Union of all preset durations — used when the user picks Custom (unknown model). */
+const VIDEO_DURATION_FALLBACK_PRESET_UNION: number[] = (() => {
+  const merged = new Set<number>();
+  for (const p of OPENROUTER_NATIVE_VIDEO_MODEL_PRESETS) {
+    for (const s of p.supportedDurations) merged.add(s);
+  }
+  return [...merged].sort((a, b) => a - b);
+})();
+
+function uniqueSortedSeconds(values: number[]): number[] {
+  return [...new Set(values)].sort((a, b) => a - b);
+}
+
+/**
+ * Allowed duration(s) in seconds for this model id.
+ * Catalog presets use OpenRouter’s `supported_durations`; Custom uses a broad union (provider may still reject).
+ */
+export function getSupportedVideoDurationsForModelId(modelId: string): number[] {
+  const id = modelId.trim();
+  const preset = OPENROUTER_NATIVE_VIDEO_MODEL_PRESETS.find((p) => p.id === id);
+  if (preset?.supportedDurations.length) return uniqueSortedSeconds(preset.supportedDurations);
+  if (VIDEO_DURATION_FALLBACK_PRESET_UNION.length) return VIDEO_DURATION_FALLBACK_PRESET_UNION;
+  return [4, 6, 8];
+}
+
+/** If `currentSec` is not offered by the model, pick the nearest allowed value. */
+export function coerceVideoDurationToAllowed(currentSec: number, allowed: number[]): number {
+  if (allowed.length === 0) return Math.max(1, Math.round(currentSec));
+  const n = Number.isFinite(currentSec) ? Math.round(currentSec) : allowed[0];
+  if (allowed.includes(n)) return n;
+  return allowed.reduce((best, d) => (Math.abs(d - n) < Math.abs(best - n) ? d : best));
+}
+
+/** Prefer common clip lengths when initializing or switching models. */
+export function pickPreferredVideoDuration(allowed: number[]): number {
+  if (!allowed.length) return 8;
+  const prefs = [8, 6, 4, 10, 12, 5, 15, 16, 20, 2, 3];
+  for (const p of prefs) {
+    if (allowed.includes(p)) return p;
+  }
+  return allowed[Math.min(allowed.length - 1, Math.floor(allowed.length / 2))];
+}
+
+/** Default Video Studio model — keep in presets or user Custom. */
+export const OPENROUTER_DEFAULT_VIDEO_STUDIO_MODEL = "google/veo-3.1-fast";

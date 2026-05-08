@@ -1,13 +1,13 @@
 import os
 import re
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 load_dotenv()
@@ -36,6 +36,7 @@ UPSTREAM_API_URL = os.getenv(
 DEFAULT_MODEL = os.getenv("UPSTREAM_MODEL", "openai/gpt-4o-mini")
 
 MODEL_ID_RE = re.compile(r"^[a-zA-Z0-9/._\-:]+$")
+JOB_ID_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
 
 SYSTEM_PROMPT = (
     "You are MediaPilot AI, a helpful, knowledgeable AI assistant. "
@@ -110,6 +111,23 @@ class ChatCompleteRequest(BaseModel):
         return out
 
 
+class VideoStartRequest(BaseModel):
+    model: str = Field(min_length=1, max_length=128)
+    prompt: str = Field(min_length=1, max_length=4000)
+    duration: int | None = Field(default=None, ge=2, le=120)
+    aspect_ratio: str | None = Field(default=None, max_length=16)
+    resolution: str | None = Field(default=None, max_length=16)
+    generate_audio: bool | None = None
+
+    @field_validator("model")
+    @classmethod
+    def validate_video_model_id(cls, v: str) -> str:
+        s = v.strip()
+        if not s or len(s) > 128 or not MODEL_ID_RE.match(s):
+            raise ValueError("Invalid model identifier")
+        return s
+
+
 class AudioSpeechRequest(BaseModel):
     input: str = Field(min_length=1, max_length=4000)
     voice: str | None = Field(default=None, max_length=64)
@@ -165,17 +183,26 @@ def _openrouter_api_key() -> str | None:
     return os.getenv("OPENROUTER_API_KEY") or os.getenv("UPSTREAM_API_KEY")
 
 
-def _upstream_headers(api_key: str) -> dict[str, str]:
+def _openrouter_http_headers(api_key: str, *, json_body: bool) -> dict[str, str]:
     headers: dict[str, str] = {
+        "Authorization": f"Bearer {api_key}",
+    }
+    if json_body:
+        headers["Content-Type"] = "application/json"
+    referer = os.getenv("OPENROUTER_HTTP_REFERER", "").strip()
+    if referer:
+        headers["HTTP-Referer"] = referer
+    headers["X-Title"] = os.getenv("OPENROUTER_APP_NAME", "MediaPilot AI").strip() or "MediaPilot AI"
+    return headers
+
+
+def _upstream_headers(api_key: str) -> dict[str, str]:
+    if "openrouter.ai" in UPSTREAM_API_URL.lower():
+        return _openrouter_http_headers(api_key, json_body=True)
+    return {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
-    if "openrouter.ai" in UPSTREAM_API_URL.lower():
-        referer = os.getenv("OPENROUTER_HTTP_REFERER", "").strip()
-        if referer:
-            headers["HTTP-Referer"] = referer
-        headers["X-Title"] = os.getenv("OPENROUTER_APP_NAME", "MediaPilot AI").strip() or "MediaPilot AI"
-    return headers
 
 
 def _speech_url() -> str:
@@ -195,6 +222,10 @@ def _speech_default_candidates() -> list[str]:
         if model not in out:
             out.append(model)
     return out
+
+
+def _videos_api_base() -> str:
+    return os.getenv("OPENROUTER_VIDEOS_API_URL", "https://openrouter.ai/api/v1/videos").rstrip("/")
 
 
 @app.post("/chat/stream")
@@ -388,3 +419,115 @@ async def audio_speech(payload: AudioSpeechRequest):
             break
 
     raise HTTPException(status_code=502, detail=f"Upstream error ({last_status}): {last_detail}")
+
+
+@app.post("/videos")
+async def video_start(payload: VideoStartRequest):
+    api_key = _openrouter_api_key()
+    if not api_key:
+        raise HTTPException(
+            status_code=500,
+            detail="OPENROUTER_API_KEY is not configured (paste your OpenRouter key in backend-fastapi/.env)",
+        )
+
+    body: dict[str, Any] = {"model": payload.model, "prompt": payload.prompt}
+    if payload.duration is not None:
+        body["duration"] = payload.duration
+    if payload.aspect_ratio and payload.aspect_ratio.strip():
+        body["aspect_ratio"] = payload.aspect_ratio.strip()
+    if payload.resolution and payload.resolution.strip():
+        body["resolution"] = payload.resolution.strip()
+    if payload.generate_audio is not None:
+        body["generate_audio"] = payload.generate_audio
+
+    url = _videos_api_base()
+    headers = _openrouter_http_headers(api_key, json_body=True)
+    timeout = httpx.Timeout(connect=30.0, read=120.0, write=30.0, pool=30.0)
+
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(url, headers=headers, json=body)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Upstream connection failed: {exc}") from exc
+
+    detail = response.text
+    if response.status_code >= 400:
+        if response.status_code == 429:
+            raise HTTPException(status_code=429, detail="Rate limit exceeded. Please try again.")
+        if response.status_code == 402:
+            raise HTTPException(status_code=402, detail="Usage limit reached. Please try again later.")
+        raise HTTPException(status_code=502, detail=f"Upstream error ({response.status_code}): {detail[:800]}")
+
+    try:
+        parsed = response.json()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Invalid JSON from upstream: {exc}") from exc
+
+    return parsed
+
+
+@app.get("/videos/{job_id}")
+async def video_poll(job_id: str):
+    if not JOB_ID_RE.match(job_id):
+        raise HTTPException(status_code=400, detail="Invalid job identifier")
+
+    api_key = _openrouter_api_key()
+    if not api_key:
+        raise HTTPException(
+            status_code=500,
+            detail="OPENROUTER_API_KEY is not configured (paste your OpenRouter key in backend-fastapi/.env)",
+        )
+
+    url = f"{_videos_api_base()}/{job_id}"
+    headers = _openrouter_http_headers(api_key, json_body=False)
+    timeout = httpx.Timeout(connect=30.0, read=120.0, write=30.0, pool=30.0)
+
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.get(url, headers=headers)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Upstream connection failed: {exc}") from exc
+
+    detail = response.text
+    if response.status_code >= 400:
+        raise HTTPException(status_code=502, detail=f"Upstream error ({response.status_code}): {detail[:1200]}")
+
+    try:
+        return response.json()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Invalid JSON from upstream: {exc}") from exc
+
+
+@app.get("/videos/{job_id}/content")
+async def video_download(job_id: str, index: int = 0):
+    if not JOB_ID_RE.match(job_id):
+        raise HTTPException(status_code=400, detail="Invalid job identifier")
+
+    api_key = _openrouter_api_key()
+    if not api_key:
+        raise HTTPException(
+            status_code=500,
+            detail="OPENROUTER_API_KEY is not configured (paste your OpenRouter key in backend-fastapi/.env)",
+        )
+
+    base = _videos_api_base()
+    upstream_url = f"{base}/{job_id}/content"
+    headers = _openrouter_http_headers(api_key, json_body=False)
+    timeout = httpx.Timeout(connect=30.0, read=600.0, write=30.0, pool=60.0)
+
+    try:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+            response = await client.get(upstream_url, headers=headers, params={"index": index})
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Upstream connection failed: {exc}") from exc
+
+    detail = response.text
+    if response.status_code >= 400:
+        raise HTTPException(status_code=502, detail=f"Upstream error ({response.status_code}): {detail[:800]}")
+
+    media_type = response.headers.get("content-type") or "video/mp4"
+    return Response(
+        content=response.content,
+        media_type=media_type,
+        headers={"Cache-Control": "no-store"},
+    )

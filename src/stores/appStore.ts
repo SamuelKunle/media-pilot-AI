@@ -4,6 +4,7 @@ import {
   CUSTOM_MODEL_VALUE,
   OPENROUTER_DEFAULT_CHAT_MODEL,
   OPENROUTER_DEFAULT_IMAGE_STUDIO_MODEL,
+  OPENROUTER_DEFAULT_VIDEO_STUDIO_MODEL,
 } from "@/lib/openRouterModels";
 
 interface AppState {
@@ -30,12 +31,17 @@ interface AppState {
   chatModelCustom: string;
   imageStudioModelSelection: string;
   imageStudioModelCustom: string;
+  videoStudioModelSelection: string;
+  videoStudioModelCustom: string;
   setChatModelSelection: (v: string) => void;
   setChatModelCustom: (v: string) => void;
   setImageStudioModelSelection: (v: string) => void;
   setImageStudioModelCustom: (v: string) => void;
+  setVideoStudioModelSelection: (v: string) => void;
+  setVideoStudioModelCustom: (v: string) => void;
   getOpenRouterChatModelId: () => string;
   getOpenRouterImageStudioModelId: () => string;
+  getOpenRouterVideoStudioModelId: () => string;
 }
 
 export const useAppStore = create<AppState>()(
@@ -84,10 +90,14 @@ export const useAppStore = create<AppState>()(
       chatModelCustom: "",
       imageStudioModelSelection: OPENROUTER_DEFAULT_IMAGE_STUDIO_MODEL,
       imageStudioModelCustom: "",
+      videoStudioModelSelection: OPENROUTER_DEFAULT_VIDEO_STUDIO_MODEL,
+      videoStudioModelCustom: "",
       setChatModelSelection: (v) => set({ chatModelSelection: v }),
       setChatModelCustom: (v) => set({ chatModelCustom: v }),
       setImageStudioModelSelection: (v) => set({ imageStudioModelSelection: v }),
       setImageStudioModelCustom: (v) => set({ imageStudioModelCustom: v }),
+      setVideoStudioModelSelection: (v) => set({ videoStudioModelSelection: v }),
+      setVideoStudioModelCustom: (v) => set({ videoStudioModelCustom: v }),
       getOpenRouterChatModelId: () => {
         const s = get();
         if (s.chatModelSelection === CUSTOM_MODEL_VALUE) {
@@ -104,6 +114,14 @@ export const useAppStore = create<AppState>()(
         }
         return s.imageStudioModelSelection || OPENROUTER_DEFAULT_IMAGE_STUDIO_MODEL;
       },
+      getOpenRouterVideoStudioModelId: () => {
+        const s = get();
+        if (s.videoStudioModelSelection === CUSTOM_MODEL_VALUE) {
+          const t = s.videoStudioModelCustom.trim();
+          return t || OPENROUTER_DEFAULT_VIDEO_STUDIO_MODEL;
+        }
+        return s.videoStudioModelSelection || OPENROUTER_DEFAULT_VIDEO_STUDIO_MODEL;
+      },
     }),
     {
       name: "mediapilot-ai-storage",
@@ -115,6 +133,8 @@ export const useAppStore = create<AppState>()(
         chatModelCustom: state.chatModelCustom,
         imageStudioModelSelection: state.imageStudioModelSelection,
         imageStudioModelCustom: state.imageStudioModelCustom,
+        videoStudioModelSelection: state.videoStudioModelSelection,
+        videoStudioModelCustom: state.videoStudioModelCustom,
       }),
     }
   )

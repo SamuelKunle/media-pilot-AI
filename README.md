@@ -10,7 +10,8 @@ The project is optimized for local development with strict TypeScript checks and
 
 - `Chat`: streaming text/multimodal responses through OpenRouter
 - `Image Studio`: image generation using OpenRouter models that support image output
-- `Video Studio` and `Audio Studio`: use your saved chat model and settings for generation flows
+- `Video Studio`: native text-to-video jobs via OpenRouter’s **Videos** API (async; real MP4-style playback through the backend)
+- `Audio Studio`: text-to-speech via OpenRouter speech API
 - Unified model/settings state in the frontend store (`zustand`)
 
 ## Tech stack
@@ -64,6 +65,7 @@ Important variables:
 - `OPENROUTER_HTTP_REFERER`: optional but recommended by OpenRouter
 - `OPENROUTER_APP_NAME`: optional but recommended by OpenRouter
 - `IMAGE_STUDIO_SYSTEM_PROMPT`: optional override for image-studio system prompt
+- `OPENROUTER_VIDEOS_API_URL`: optional override for video jobs (default `https://openrouter.ai/api/v1/videos`)
 - `FRONTEND_ORIGINS`: allowed CORS origins (comma-separated)
 - `ALLOWED_HOSTS`: allowed host headers (comma-separated)
 
@@ -112,11 +114,16 @@ Open: `http://localhost:3000`
 
 To find valid image-output model ids, use [OpenRouter image models](https://openrouter.ai/models?output_modalities=image).
 
+For Video Studio, pick models with **video** output: [OpenRouter video models](https://openrouter.ai/models?output_modalities=video).
+
 ## API endpoints (backend)
 
 - `GET /health`: liveness check
 - `POST /chat/stream`: SSE streaming for chat text deltas
 - `POST /chat/complete`: non-stream completion endpoint used for image workflows
+- `POST /videos`: start an OpenRouter async video job (proxy)
+- `GET /videos/{job_id}`: poll job status (proxy)
+- `GET /videos/{job_id}/content`: download generated video bytes (proxy)
 
 ## Frontend scripts
 

@@ -5,6 +5,8 @@ This backend provides the API used by the MediaPilot AI frontend.
 It proxies OpenRouter requests and exposes:
 - streaming chat responses (`/chat/stream`)
 - non-stream completions (`/chat/complete`) including image-capable completions with `modalities`
+- speech generation (`/audio/speech`)
+- async native video jobs (`/videos`, `/videos/{id}`, `/videos/{id}/content`)
 - a simple health endpoint (`/health`)
 
 ## Tech and dependencies
@@ -56,6 +58,8 @@ Optional (with defaults):
 - `OPENROUTER_HTTP_REFERER`: recommended attribution header value
 - `OPENROUTER_APP_NAME`: recommended app title header value
 - `IMAGE_STUDIO_SYSTEM_PROMPT`: override for non-native image-studio assistant prompting
+- `OPENROUTER_VIDEOS_API_URL`: OpenRouter video jobs base URL  
+  Default: `https://openrouter.ai/api/v1/videos`
 - `FRONTEND_ORIGINS`: comma-separated CORS allowlist  
   Default: `http://localhost:3000`
 - `ALLOWED_HOSTS`: comma-separated trusted hosts  
@@ -132,6 +136,35 @@ Notes:
 - `modalities` supports only `image` and `text`
 - duplicates are de-duplicated by the validator
 - when `image` modality is present, backend uses native image-generation system prompt
+
+### Video generation (OpenRouter async API)
+
+Mirrors OpenRouter docs: [`POST https://openrouter.ai/api/v1/videos`](https://openrouter.ai/docs/guides/overview/multimodal/video-generation) then poll status and download bytes.
+
+#### `POST /videos`
+
+Body (minimal):
+
+```json
+{
+  "model": "google/veo-3.1-fast",
+  "prompt": "Golden retriever on a sunny beach.",
+  "duration": 8,
+  "aspect_ratio": "16:9",
+  "resolution": "720p",
+  "generate_audio": false
+}
+```
+
+Returns upstream JSON (typically `id`, `polling_url`, `status`).
+
+#### `GET /videos/{job_id}`
+
+Returns current job JSON from OpenRouter (e.g. `status`, `error`, `unsigned_urls` when complete).
+
+#### `GET /videos/{job_id}/content`
+
+Downloads the generated video bytes (proxied with `Authorization`; browser-safe playback URL for the SPA).
 
 ## Validation and safety behavior
 

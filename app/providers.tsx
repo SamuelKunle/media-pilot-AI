@@ -13,7 +13,7 @@ export function Providers({ children }: { children: ReactNode }) {
     <QueryClientProvider client={queryClient}>
       <ThemeProvider attribute="class" defaultTheme="light" enableSystem>
         <TooltipProvider>
-          <Sonner />
+          <Sonner position="top-center" />
           {children}
         </TooltipProvider>
       </ThemeProvider>

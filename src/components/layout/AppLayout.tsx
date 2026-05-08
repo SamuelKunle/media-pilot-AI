@@ -2,7 +2,6 @@ import { ReactNode } from "react";
 import { Sidebar } from "./Sidebar";
 import { Header } from "./Header";
 import { MobileNav } from "./MobileNav";
-import { Toaster } from "@/components/ui/sonner";
 import { useAppStore } from "@/stores/appStore";
 
 interface AppLayoutProps {
@@ -28,7 +27,6 @@ export function AppLayout({ children }: AppLayoutProps) {
         </main>
       </div>
       <MobileNav />
-      <Toaster position="top-center" />
     </div>
   );
 }
