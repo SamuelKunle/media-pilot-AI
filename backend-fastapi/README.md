@@ -60,6 +60,10 @@ Optional (with defaults):
 - `IMAGE_STUDIO_SYSTEM_PROMPT`: override for non-native image-studio assistant prompting
 - `OPENROUTER_VIDEOS_API_URL`: OpenRouter video jobs base URL  
   Default: `https://openrouter.ai/api/v1/videos`
+- `UPSTREAM_AUDIO_SPEECH_URL`: OpenRouter-compatible speech endpoint  
+  Default: `https://openrouter.ai/api/v1/audio/speech`
+- `UPSTREAM_AUDIO_SPEECH_MODEL`: optional default `model` for `/audio/speech` when the client omits it  
+  (otherwise the server uses a built-in speech-capable default with fallbacks)
 - `FRONTEND_ORIGINS`: comma-separated CORS allowlist  
   Default: `http://localhost:3000`
 - `ALLOWED_HOSTS`: comma-separated trusted hosts  
@@ -137,6 +141,22 @@ Notes:
 - duplicates are de-duplicated by the validator
 - when `image` modality is present, backend uses native image-generation system prompt
 
+### `POST /audio/speech`
+
+Proxies OpenRouter’s **[audio speech](https://openrouter.ai/docs/guides/overview/multimodal/audio)** endpoint. Returns raw audio bytes (`audio/mpeg`, etc.) for the SPA to play via `<audio>`.
+
+Request body:
+
+```json
+{
+  "input": "Hello from MediaPilot AI.",
+  "voice": "alloy",
+  "response_format": "mp3"
+}
+```
+
+Optional: `model` (speech-capable slug). If omitted, the server uses `UPSTREAM_AUDIO_SPEECH_MODEL` or an internal default/fallback list compatible with OpenRouter.
+
 ### Video generation (OpenRouter async API)
 
 Mirrors OpenRouter docs: [`POST https://openrouter.ai/api/v1/videos`](https://openrouter.ai/docs/guides/overview/multimodal/video-generation) then poll status and download bytes.
@@ -152,10 +172,11 @@ Body (minimal):
   "duration": 8,
   "aspect_ratio": "16:9",
   "resolution": "720p",
-  "generate_audio": false
+  "generate_audio": true
 }
 ```
 
+The app currently requests **`generate_audio: true`** when end users generate video (provider may still omit audio for some models).  
 Returns upstream JSON (typically `id`, `polling_url`, `status`).
 
 #### `GET /videos/{job_id}`
@@ -164,7 +185,7 @@ Returns current job JSON from OpenRouter (e.g. `status`, `error`, `unsigned_urls
 
 #### `GET /videos/{job_id}/content`
 
-Downloads the generated video bytes (proxied with `Authorization`; browser-safe playback URL for the SPA).
+Downloads the generated video bytes (proxied with `Authorization`; browser-safe playback URL for the SPA). The handler buffers the full response in memory — very long or high-bitrate clips may need a streaming strategy in production.
 
 ## Validation and safety behavior
 
@@ -208,9 +229,19 @@ curl -X POST http://localhost:8000/chat/complete \
   -d '{"messages":[{"role":"user","content":"hello"}],"mode":"chat"}'
 ```
 
+Speech (writes `out.mp3`; requires a valid `OPENROUTER_API_KEY`):
+
+```bash
+curl -X POST http://localhost:8000/audio/speech \
+  -H "Content-Type: application/json" \
+  -d '{"input":"Hello world","voice":"alloy","response_format":"mp3"}' \
+  --output out.mp3
+```
+
 ## Production notes
 
 - Set strict `FRONTEND_ORIGINS` and `ALLOWED_HOSTS` values.
 - Keep `OPENROUTER_API_KEY` in secure runtime secret management.
+- Video jobs are long-running; tune reverse-proxy **read timeouts** and ASGI worker timeouts so polling and `/videos/.../content` downloads do not cut off mid-request.
 - Run behind a production ASGI server/process manager as needed.
 
