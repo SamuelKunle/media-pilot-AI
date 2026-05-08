@@ -110,6 +110,37 @@ class ChatCompleteRequest(BaseModel):
         return out
 
 
+class AudioSpeechRequest(BaseModel):
+    input: str = Field(min_length=1, max_length=4000)
+    voice: str | None = Field(default=None, max_length=64)
+    model: str | None = Field(default=None, max_length=128)
+    response_format: Literal["mp3", "wav", "opus"] = "mp3"
+
+    @field_validator("model")
+    @classmethod
+    def validate_model_id_audio(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        s = v.strip()
+        if not s:
+            return None
+        if len(s) > 128 or not MODEL_ID_RE.match(s):
+            raise ValueError("Invalid model identifier")
+        return s
+
+    @field_validator("voice")
+    @classmethod
+    def validate_voice_id(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        s = v.strip()
+        if not s:
+            return None
+        if len(s) > 64 or not MODEL_ID_RE.match(s):
+            raise ValueError("Invalid voice identifier")
+        return s
+
+
 NATIVE_IMAGE_SYSTEM_PROMPT = (
     "You are MediaPilot Image Studio. Generate visuals that match the user's request. "
     "Offer a very short caption only when helpful."
@@ -145,6 +176,25 @@ def _upstream_headers(api_key: str) -> dict[str, str]:
             headers["HTTP-Referer"] = referer
         headers["X-Title"] = os.getenv("OPENROUTER_APP_NAME", "MediaPilot AI").strip() or "MediaPilot AI"
     return headers
+
+
+def _speech_url() -> str:
+    return os.getenv("UPSTREAM_AUDIO_SPEECH_URL", "https://openrouter.ai/api/v1/audio/speech")
+
+
+def _speech_default_candidates() -> list[str]:
+    configured = os.getenv("UPSTREAM_AUDIO_SPEECH_MODEL", "").strip()
+    defaults = [
+        "openai/gpt-4o-mini-tts-2025-12-15",
+        "google/gemini-3.1-flash-tts-preview",
+    ]
+    out: list[str] = []
+    if configured:
+        out.append(configured)
+    for model in defaults:
+        if model not in out:
+            out.append(model)
+    return out
 
 
 @app.post("/chat/stream")
@@ -280,3 +330,61 @@ async def chat_complete(payload: ChatCompleteRequest):
         raise HTTPException(status_code=502, detail=f"Unexpected upstream shape: {exc}") from exc
 
     return {"content": content, "images": images_out}
+
+
+@app.post("/audio/speech")
+async def audio_speech(payload: AudioSpeechRequest):
+    api_key = _openrouter_api_key()
+    if not api_key:
+        raise HTTPException(
+            status_code=500,
+            detail="OPENROUTER_API_KEY is not configured (paste your OpenRouter key in backend-fastapi/.env)",
+        )
+
+    headers = _upstream_headers(api_key)
+    timeout = httpx.Timeout(connect=30.0, read=300.0, write=30.0, pool=30.0)
+    candidate_models = [payload.model] if payload.model else _speech_default_candidates()
+    last_status = 502
+    last_detail = "Unknown speech generation error"
+
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        for model_id in candidate_models:
+            request_body: dict[str, str] = {
+                "model": model_id,
+                "input": payload.input,
+                "voice": payload.voice or "alloy",
+                "response_format": payload.response_format,
+            }
+            try:
+                response = await client.post(
+                    _speech_url(),
+                    headers=headers,
+                    json=request_body,
+                )
+            except Exception as exc:
+                raise HTTPException(status_code=502, detail=f"Upstream connection failed: {exc}") from exc
+
+            if response.status_code < 400:
+                media_type = response.headers.get("content-type", "audio/mpeg")
+                return StreamingResponse(
+                    iter([response.content]),
+                    media_type=media_type,
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            detail = response.text
+            last_status = response.status_code
+            last_detail = detail[:800]
+
+            if response.status_code == 429:
+                raise HTTPException(status_code=429, detail="Rate limit exceeded. Please try again.")
+            if response.status_code == 402:
+                raise HTTPException(status_code=402, detail="Usage limit reached. Please try again later.")
+
+            low = detail.lower()
+            model_missing = "does not exist" in low or "not found" in low
+            if response.status_code == 400 and model_missing and payload.model is None:
+                continue
+            break
+
+    raise HTTPException(status_code=502, detail=f"Upstream error ({last_status}): {last_detail}")
