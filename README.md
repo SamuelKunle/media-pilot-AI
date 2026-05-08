@@ -1,54 +1,91 @@
 # MediaPilot AI
 
-Next.js frontend + FastAPI backend for MediaPilot AI (chat, image, video, and audio studio UI).
+MediaPilot AI is a full-stack app with:
+- a `Next.js` frontend for Chat, Image Studio, Video Studio, and Audio Studio
+- a `FastAPI` backend that proxies requests to OpenRouter
 
-## Stack
+The project is optimized for local development with strict TypeScript checks and cache-cleaning scripts that reduce common Next.js runtime issues.
 
-- Frontend: Next.js (React, TypeScript, Tailwind, shadcn/ui)
-- Backend: FastAPI (streaming `/chat/stream`, OpenRouter-compatible by default)
+## What this app does
+
+- `Chat`: streaming text/multimodal responses through OpenRouter
+- `Image Studio`: image generation using OpenRouter models that support image output
+- `Video Studio` and `Audio Studio`: use your saved chat model and settings for generation flows
+- Unified model/settings state in the frontend store (`zustand`)
+
+## Tech stack
+
+- Frontend: `Next.js` (App Router), `React`, `TypeScript`, `Tailwind CSS`, `shadcn/ui`
+- Backend: `FastAPI`, `uvicorn`, OpenRouter OpenAI-compatible endpoint
+- State and UX: `zustand`, `sonner`, componentized studio screens
+
+## Project structure
+
+- `app/` and `src/app/`: route entry points
+- `src/features/`: screen-level feature components
+- `src/components/`: reusable UI/layout components
+- `src/lib/`: API and model helpers
+- `src/stores/`: application state store
+- `backend-fastapi/`: Python API service
+- `scripts/clean.mjs`: cache cleanup utility used by build/dev scripts
 
 ## Prerequisites
 
-- Node.js 18+
-- Python 3.10+
+- Node.js `18+`
+- npm
+- Python `3.10+`
 
-## 1) Frontend setup
+## Environment variables
+
+### Frontend (`.env`)
+
+Copy and edit:
 
 ```bash
-npm install
 cp .env.example .env
 ```
 
-Edit `.env` values:
+- `NEXT_PUBLIC_API_BASE_URL`: backend URL (default `http://localhost:8000`)
 
-- `NEXT_PUBLIC_API_BASE_URL` (default `http://localhost:8000`)
+### Backend (`backend-fastapi/.env`)
 
-## 2) Backend setup
+Copy and edit:
+
+```bash
+cp backend-fastapi/.env.example backend-fastapi/.env
+```
+
+Important variables:
+
+- `OPENROUTER_API_KEY`: your OpenRouter key (`sk-or-v1-...`)
+- `UPSTREAM_API_KEY`: optional legacy alias; used only if `OPENROUTER_API_KEY` is missing
+- `UPSTREAM_API_URL`: defaults to `https://openrouter.ai/api/v1/chat/completions`
+- `UPSTREAM_MODEL`: fallback model if request omits `model`
+- `OPENROUTER_HTTP_REFERER`: optional but recommended by OpenRouter
+- `OPENROUTER_APP_NAME`: optional but recommended by OpenRouter
+- `IMAGE_STUDIO_SYSTEM_PROMPT`: optional override for image-studio system prompt
+- `FRONTEND_ORIGINS`: allowed CORS origins (comma-separated)
+- `ALLOWED_HOSTS`: allowed host headers (comma-separated)
+
+## Quick start (local development)
+
+Install frontend dependencies:
+
+```bash
+npm install
+```
+
+Create and activate backend virtual env:
 
 ```bash
 cd backend-fastapi
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env
+cd ..
 ```
 
-Edit `backend-fastapi/.env`:
-
-- `OPENROUTER_API_KEY` — your OpenRouter key (`sk-or-v1-...`) — **`UPSTREAM_API_KEY` is still read as an alias** if unset
-- `UPSTREAM_API_URL` — defaults to `https://openrouter.ai/api/v1/chat/completions`
-- `UPSTREAM_MODEL` — server default if a client ever omits `model` (the app sends the user’s choice)
-- `OPENROUTER_HTTP_REFERER` / `OPENROUTER_APP_NAME` — optional; OpenRouter recommends setting these
-- `IMAGE_STUDIO_SYSTEM_PROMPT` — optional override for Image Studio’s system message
-
-In the UI, **Chat** and **Image Studio** each have their own OpenRouter model picker:
-
-- **Chat** uses **text/multimodal** models (streaming only).
-- **Image Studio** lists only **image-output** models (Gemini Flash Image, FLUX.2, Riverflow, etc.), plus optional **Custom** for another catalog id — every run uses `POST /chat/complete` with `modalities` so pixels are requested (not plain chat).
-
-Video/Audio studios still use your **saved Chat model**. Model ids must exist on [openrouter.ai/models](https://openrouter.ai/models).
-
-## 3) Run locally (two terminals)
+Run app in two terminals:
 
 Terminal A (backend):
 
@@ -66,38 +103,72 @@ npm run dev
 
 Open: `http://localhost:3000`
 
-## Build verification
+## OpenRouter model behavior
+
+- `Chat` has its own model picker for text/multimodal chat models.
+- `Image Studio` only lists curated image-output models, plus optional `Custom`.
+- Image Studio requests use `POST /chat/complete` with `modalities` so pixel output is explicitly requested.
+- If a previously saved Image Studio selection is no longer valid, the app resets it to the default image model automatically.
+
+To find valid image-output model ids, use [OpenRouter image models](https://openrouter.ai/models?output_modalities=image).
+
+## API endpoints (backend)
+
+- `GET /health`: liveness check
+- `POST /chat/stream`: SSE streaming for chat text deltas
+- `POST /chat/complete`: non-stream completion endpoint used for image workflows
+
+## Frontend scripts
+
+- `npm run dev`: start Next.js dev server
+- `npm run dev:clean`: clear caches, then start dev server
+- `npm run clean`: remove Next/cache artifacts only
+- `npm run typecheck`: run `tsc --noEmit`
+- `npm run build`: production build (runs `prebuild` first)
+- `npm run verify`: clean + typecheck + full Next build
+- `npm run lint`: ESLint
+- `npm run test`: run Vitest once
+- `npm run test:watch`: run Vitest in watch mode
+
+## Recommended workflow before pushing
 
 ```bash
-npm run build
+npm run verify
+npm run test
 ```
 
-Every **`npm run build`** runs **`prebuild`**, which deletes **`.next`** (and **`node_modules/.cache`**) before compiling. That avoids stale webpack chunks after dependency upgrades.
+This catches most TypeScript/build regressions before opening or updating a PR.
 
-### Frontend scripts (solid workflow)
+## Troubleshooting
 
-| Script | Purpose |
-|--------|--------|
-| `npm run dev` | Normal local dev |
-| `npm run dev:clean` | Clear caches, then **`next dev`** (use after upgrades or weird UI/runtime errors) |
-| `npm run clean` | Only remove caches |
-| `npm run typecheck` | **`tsc --noEmit`** (strict TS without a full Next build) |
-| `npm run verify` | Clean + **typecheck** + **`next build`** (full gate before merges) |
+If development crashes with errors like:
+- `__webpack_modules__[moduleId] is not a function`
+- `Cannot find module './XYZ.js'`
+- `SegmentViewNode` or React Client Manifest issues
 
-**If you see** `__webpack_modules__[moduleId] is not a function`**,** `Cannot find module './XYZ.js'`**,** or **`SegmentViewNode` / React Client Manifest** errors in dev**, that is almost always a **stale or corrupt `.next` cache** (sometimes triggered by Next’s devtools + HMR).
+Use this recovery flow:
 
-1. Stop **`npm run dev`** (Ctrl+C).  
-2. Run **`npm run clean`** (or **`npm run dev:clean`** to clean and start fresh).  
-3. If it still breaks: **`rm -rf node_modules && npm install`** once, then **`npm run dev:clean`** again.
+1. Stop the dev server.
+2. Run `npm run clean` (or `npm run dev:clean`).
+3. Restart dev.
+4. If still broken, reinstall dependencies (`rm -rf node_modules && npm install`) then run `npm run dev:clean`.
 
-Image Studio renders OpenRouter **`data:`** image URLs with a plain `<img>` to avoid brittle `next/image` dev chunks.
+Notes:
+- Avoid deleting `.next` while `next dev` is still running.
+- Image Studio intentionally uses plain `<img>` for OpenRouter `data:` image URLs for dev stability.
 
-**Avoid** deleting `.next` only while the dev server is still running — always stop dev first.
+## Security and secrets
 
-- **Fonts** load through **`next/font`** (`app/layout.tsx`), not `@import` in CSS, so typography stays consistent across dev/prod builds.
+- Never commit real secrets in `.env` files.
+- If a key is exposed, rotate/revoke it immediately.
+- Tighten `FRONTEND_ORIGINS` and `ALLOWED_HOSTS` for production.
 
-## Security notes
+## Deployment notes
 
-- Keep real secrets only in local `.env` files; never commit them.
-- If a key was previously committed, rotate/revoke it from the provider dashboard.
-- Restrict backend CORS/hosts in `backend-fastapi/.env` for production.
+- Frontend and backend can be deployed separately.
+- Ensure frontend `NEXT_PUBLIC_API_BASE_URL` points to the deployed backend URL.
+- Ensure backend has valid OpenRouter credentials and host/origin allowlists.
+
+## License
+
+Add your preferred license in this repository (for example `MIT`) if you plan to publish publicly.
